@@ -8,8 +8,8 @@ import "Model.js" as Model
 
 Panel {
     id: root
-    moduleName: "io.github.moneytosms.asus"
-    ipcTarget: "io.github.moneytosms.asus"
+    moduleName: "dankunk.asus"
+    ipcTarget: "dankunk.asus"
     manageIpc: false
 
     // Hosts like the Plugin Drawer set this to their own bar button so a
@@ -196,26 +196,12 @@ Panel {
     property var acProfile: ({ ac: "", battery: "" })
     property var supported: ({ hasAura: false, hasFanCurve: false, hasBattery: false, hasProfile: false, auraModes: [] })
     property bool fanCurveEnabled: false
-    property int batteryLimit: 100
     property bool asusctlAvailable: false
     property bool cursorActive: false
 
-    // Live sensors — refreshed on a faster tick than the asusctl state, since
-    // temps and fan speeds are the numbers you actually watch move.
+    // Live sensors — CPU temp and chassis fan speeds only, read from hwmon
+    // (no nvidia-smi, no GPU/battery polling) while the panel is open.
     property var sensors: ({ cpuTemp: -1, gpuTemp: -1, gpuPower: -1, gpuUtil: -1, gpuRuntime: "", fanCpu: -1, fanGpu: -1, batPct: -1, batStatus: "", batPower: -1 })
-    readonly property bool hasNvidia: sensors.gpuRuntime !== ""
-    readonly property bool nvidiaSleeping: sensors.gpuRuntime === "suspended"
-
-    // Display — the built-in panel's current/available refresh rates, read
-    // from Hyprland rather than asusctl (which has no display controls).
-    property var monitor: null
-
-    // Whether hyprmoncfg is installed, and whether its daemon is actively
-    // managing displays. When it is, a runtime mode change has to be saved
-    // back into the active profile or the daemon reverts it seconds later.
-    property bool hyprmoncfgAvailable: false
-    property bool hyprmoncfgManaged: false
-    property string hyprmoncfgProfile: ""
 
     // ---- Tabs -----------------------------------------------------------
     property string tabKey: "main"
@@ -298,21 +284,10 @@ Panel {
 
     // Armoury — armourySupported gates each Advanced control per-model, since
     // `asusctl armoury list` only reports attributes the running laptop
-    // actually exposes (no dGPU / no panel overdrive on some models).
+    // actually exposes. GPU mode, refresh rate, and battery limits are
+    // intentionally omitted because Omarchy manages those natively.
     property var armourySupported: ({ panelOverdrive: false, gpuMux: false, dgpuDisable: false, pptPl1: false, pptPl2: false, nvDynBoost: false, nvTempTarget: false })
     property var armouryDefaults: ({})
-    property bool panelOverdrive: false
-    property bool gpuMux: false // true = MUX on dGPU (Ultimate)
-    property bool dgpuDisable: false
-    // asusd (6.4+) queues GPU writes until reboot instead of applying them,
-    // so `armoury list` keeps reporting the old value. -1 = nothing queued.
-    property int queuedMux: -1
-    property int queuedDgpu: -1
-    // Eco picked while running Ultimate. The kernel refuses dgpu_disable while
-    // the MUX is on the dGPU, so only the MUX is queued now; the marker file
-    // survives the reboot and the dGPU-off write is queued on the next boot.
-    property bool ecoPending: false
-    readonly property string ecoMarker: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy-asus-eco-pending"
     // CPU boost: read straight from sysfs; writes go through the optional
     // root helper in boost/ (installed once with boost/install.sh).
     property var boost: ({ available: false, enabled: true, helper: false })
@@ -330,31 +305,16 @@ Panel {
     property int nvTempTargetMin: 75
     property int nvTempTargetMax: 87
 
-    // GPU mode is derived from the mux/dgpu pair rather than stored, so it
-    // can never drift out of sync with what the firmware actually reports.
-    // gpuMode is what the next boot will use (queued value wins);
-    // activeGpuMode is what is running now.
-    readonly property bool targetMux: queuedMux >= 0 ? queuedMux === 0 : gpuMux
-    readonly property bool targetDgpu: queuedDgpu >= 0 ? queuedDgpu === 1 : dgpuDisable
-    readonly property string gpuMode: ecoPending ? "eco" : Model.gpuModeId(targetMux, targetDgpu)
-    readonly property string activeGpuMode: Model.gpuModeId(gpuMux, dgpuDisable)
-    readonly property bool gpuRebootPending: gpuMode !== activeGpuMode
-    readonly property bool hasGpuMode: armourySupported.gpuMux || armourySupported.dgpuDisable
-
-    readonly property bool showBatteryLimit: setting("showBatteryLimit", true) === true
     readonly property int refreshInterval: Math.max(5, Math.min(60, Number(setting("refreshIntervalSec", 10)) || 10)) * 1000
 
     function refresh() {
         if (!asusctlAvailable) { checkAsusctl.running = true; return }
         if (!profileProc.running) profileProc.running = true
         if (!infoProc.running) infoProc.running = true
-        if (supported.hasBattery && !batteryProc.running) batteryProc.running = true
         if (!ledProc.running) ledProc.running = true
         if (supported.hasSlash && !slashStateProc.running) slashStateProc.running = true
         if (!boostProc.running) boostProc.running = true
         if (!armouryProc.running) armouryProc.running = true
-        if (!monitorProc.running) monitorProc.running = true
-        if (hyprmoncfgAvailable && !hyprmoncfgProc.running) hyprmoncfgProc.running = true
         if (supported.hasFanCurve) { if (!fanDetailProc.running) fanDetailProc.running = true }
     }
 
@@ -389,7 +349,6 @@ Panel {
     function setLedBoot(on) { ledBoot = on; applyLedPower() }
     function setLedSleep(on) { ledSleep = on; applyLedPower() }
     function setLedBrightness(level) { ledBrightness = level; actionProc.command = ["asusctl", "leds", "set", level]; actionProc.running = true }
-    function setBatteryLimit(l) { if (!supported.hasBattery) return; var c = Math.max(20, Math.min(100, Math.round(l))); actionProc.command = ["asusctl", "battery", "limit", String(c)]; actionProc.running = true }
 
     // Slash ledbar. Every write goes through asusctl rather than the writable
     // D-Bus properties, matching the rest of the panel; the state read that
@@ -428,7 +387,6 @@ Panel {
             : ["asusctl", "armoury", "set", a, String(v)]
         actionProc.running = true
     }
-    function togglePanelOverdrive() { panelOverdrive = !panelOverdrive; setArmouryAttr("panel_overdrive", panelOverdrive ? 1 : 0) }
     function setPptPl1(v) { pptPl1 = Math.round(v); setArmouryAttr("ppt_pl1_spl", pptPl1) }
     function setPptPl2(v) { pptPl2 = Math.round(v); setArmouryAttr("ppt_pl2_sppt", pptPl2) }
     function setNvDynBoost(v) { nvDynBoost = Math.round(v); setArmouryAttr("nv_dynamic_boost", nvDynBoost) }
@@ -443,42 +401,6 @@ Panel {
         if (d.nv_temp_target !== undefined) setNvTempTarget(d.nv_temp_target)
     }
 
-    // GPU mode — Eco/Standard/Ultimate collapse to the mux + dgpu_disable
-    // pair. Only the attribute that actually changes is written, so an Eco
-    // switch on a mux-less laptop is still a single valid call.
-    function setGpuMode(id) {
-        var def = Model.gpuModeDef(id)
-        setEcoPending(gpuMux && id === "eco")
-        if (armourySupported.gpuMux && (def.mux === 0) !== targetMux) {
-            queuedMux = def.mux
-            setArmouryAttr("gpu_mux_mode", def.mux)
-            return
-        }
-        if (ecoPending) return
-        if (armourySupported.dgpuDisable && (def.dgpuDisable === 1) !== targetDgpu) {
-            queuedDgpu = def.dgpuDisable
-            setArmouryAttr("dgpu_disable", def.dgpuDisable)
-        }
-    }
-
-    function setEcoPending(on) {
-        if (on === ecoPending) return
-        ecoPending = on
-        ecoMarkerProc.command = ["sh", "-c", on ? 'mkdir -p "$(dirname "$1")" && touch "$1"' : 'rm -f "$1"', "sh", ecoMarker]
-        ecoMarkerProc.running = true
-    }
-
-    // Applying a refresh rate is two steps where hyprmoncfg is managing
-    // displays: change it live, then persist it into the daemon's active
-    // profile. Without that second step hyprmoncfgd re-applies its saved
-    // profile a few seconds later and the change silently reverts. On a
-    // machine without the daemon the first step alone is the whole job.
-    function setRefreshRate(hz) {
-        if (!monitor || displayProc.running || hyprmoncfgSaveProc.running) return
-        displayProc.command = Model.monitorCommand(monitor, hz)
-        displayProc.running = true
-    }
-
     visible: asusctlAvailable
     implicitWidth: asusctlAvailable ? button.implicitWidth : 0
     implicitHeight: asusctlAvailable ? button.implicitHeight : 0
@@ -491,8 +413,7 @@ Panel {
         tooltipText: {
             var t = "ASUS — " + Model.profileLabel(root.currentProfile)
             if (root.sensors.cpuTemp >= 0) t += "\nCPU  " + Model.fmtTemp(root.sensors.cpuTemp) + "   " + Model.fmtRpm(root.sensors.fanCpu)
-            if (root.nvidiaSleeping) t += "\nGPU  Sleeping"
-            else if (root.sensors.gpuTemp >= 0) t += "\nGPU  " + Model.fmtTemp(root.sensors.gpuTemp) + "   " + Model.fmtRpm(root.sensors.fanGpu)
+            if (root.sensors.fanGpu >= 0) t += "\nGPU fan  " + Model.fmtRpm(root.sensors.fanGpu)
             return t
         }
         onPressed: function(b) { root.toggle() }
@@ -586,32 +507,12 @@ Panel {
                             foreground: root.bar.foreground; fontFamily: root.bar.fontFamily
                         }
                         SensorTile {
-                            visible: root.hasNvidia
+                            visible: root.sensors.fanGpu >= 0
                             width: sensorGrid.cw
-                            caption: "GPU"
-                            tip: "Discrete GPU runtime state, temperature, fan speed, and utilisation.\nSleeping is detected through PCI sysfs without waking the dGPU."
-                            value: root.nvidiaSleeping ? "Sleeping" : Model.fmtTemp(root.sensors.gpuTemp)
-                            sub: root.nvidiaSleeping ? "dGPU runtime suspended" : Model.fmtRpm(root.sensors.fanGpu) + (root.sensors.gpuUtil >= 0 ? "   " + root.sensors.gpuUtil + "%" : "")
-                            valueColor: Model.tempColor(root.sensors.gpuTemp)
-                            foreground: root.bar.foreground; fontFamily: root.bar.fontFamily
-                        }
-                        SensorTile {
-                            visible: root.sensors.batPct >= 0
-                            width: sensorGrid.cw
-                            caption: "BATTERY"
-                            tip: "Charge level, whether it is charging, and the current\nflow in watts — draw when discharging, fill rate when charging."
-                            value: root.sensors.batPct + "%"
-                            sub: root.sensors.batStatus + (root.sensors.batPower > 0 ? "   " + Model.fmtWatts(root.sensors.batPower) : "")
-                            valueColor: root.sensors.batPct <= 15 && root.sensors.batStatus !== "Charging" ? "#ff4444" : root.bar.foreground
-                            foreground: root.bar.foreground; fontFamily: root.bar.fontFamily
-                        }
-                        SensorTile {
-                            visible: root.hasNvidia && root.sensors.gpuPower >= 0
-                            width: sensorGrid.cw
-                            caption: "GPU POWER"
-                            tip: "Watts the discrete GPU is currently drawing, and the\ndynamic boost ceiling set on the Advanced tab."
-                            value: root.sensors.gpuPower + " W"
-                            sub: "boost " + root.nvDynBoost + "W"
+                            caption: "GPU FAN"
+                            tip: "GPU chassis fan speed from hwmon.\nDoes not query or wake the discrete GPU."
+                            value: Model.fmtRpm(root.sensors.fanGpu)
+                            sub: "hwmon"
                             valueColor: root.bar.foreground
                             foreground: root.bar.foreground; fontFamily: root.bar.fontFamily
                         }
@@ -627,76 +528,13 @@ Panel {
                         }
                     }
 
-                    // GPU MODE — Eco / Standard / Ultimate, mirroring G-Helper.
-                    Column { visible: root.hasGpuMode; width: parent.width; spacing: Style.space(8)
-                        PanelSeparator { foreground: root.bar.foreground }
-                        PanelSectionHeader { text: "GPU MODE"; foreground: root.bar.foreground; fontFamily: root.bar.fontFamily }
-                        Row { id: gRow; width: parent.width; spacing: Style.space(4); readonly property real cw: (width - spacing * 2) / 3
-                            Repeater { model: Model.gpuModes
-                                Button {
-                                    required property var modelData
-                                    width: gRow.cw
-                                    // Ultimate needs the mux; hiding it outright would
-                                    // shuffle the row, so it is disabled instead.
-                                    enabled: modelData.id !== "ultimate" ? root.armourySupported.dgpuDisable || root.armourySupported.gpuMux : root.armourySupported.gpuMux
-                                    opacity: enabled ? 1 : 0.4
-                                    iconText: modelData.icon; iconSize: Style.font.title
-                                    text: modelData.name
-                                    tooltipText: enabled ? modelData.tip : modelData.tip + "\n\nNot available: this laptop has no MUX switch."
-                                    fontSize: Style.font.bodySmall
-                                    foreground: root.bar.foreground; fontFamily: root.bar.fontFamily
-                                    horizontalPadding: Style.spacing.controlPaddingX
-                                    verticalPadding: Style.spacing.controlPaddingY
-                                    bordered: true
-                                    active: root.gpuMode === modelData.id
-                                    onClicked: root.setGpuMode(modelData.id)
-                                }
-                            }
-                        }
-                        Text { width: parent.width; text: Model.gpuModeDef(root.gpuMode).desc; wrapMode: Text.WordWrap; color: Qt.darker(root.bar.foreground, 1.4); font.family: root.bar.fontFamily; font.pixelSize: Style.font.caption }
-                        Text { visible: root.gpuRebootPending; width: parent.width; text: "\u{F0709}  Restart" + (root.ecoPending && root.gpuMux ? " twice" : "") + " to switch to " + Model.gpuModeDef(root.gpuMode).name + " (running " + Model.gpuModeDef(root.activeGpuMode).name + ")"; wrapMode: Text.WordWrap; color: "#cc9944"; font.family: root.bar.fontFamily; font.pixelSize: Style.font.caption; font.bold: true }
-                    }
-
-                    // SCREEN — refresh rate comes from Hyprland, overdrive from
-                    // asusctl; G-Helper pairs them in one control for the same
-                    // reason (high refresh without OD looks smeary).
-                    Column { visible: root.monitor !== null && root.monitor.rates.length > 1; width: parent.width; spacing: Style.space(8)
-                        PanelSeparator { foreground: root.bar.foreground }
-                        PanelSectionHeader { text: "SCREEN — " + (root.monitor ? root.monitor.name : "") + (root.hyprmoncfgManaged ? "  ·  " + root.hyprmoncfgProfile : ""); foreground: root.bar.foreground; fontFamily: root.bar.fontFamily }
-                        Row { id: hzRow; width: parent.width; spacing: Style.space(4); readonly property int n: root.monitor ? root.monitor.rates.length : 1; readonly property real cw: (width - spacing * (n - 1)) / Math.max(1, n)
-                            Repeater { model: root.monitor ? root.monitor.rates : []
-                                Button { required property var modelData; width: hzRow.cw; text: modelData + " Hz"; tooltipText: "Run " + (root.monitor ? root.monitor.name : "the panel") + " at " + modelData + " Hz.\n" + (modelData >= 90 ? "Smoother motion, noticeably more battery drain." : "Lower power draw, longer battery life.") + (root.hyprmoncfgManaged ? "\n\nSaved into the hyprmoncfg profile \"" + root.hyprmoncfgProfile + "\", so it sticks." : "\n\nApplied until the Hyprland config is reloaded."); fontSize: Style.font.bodySmall; foreground: root.bar.foreground; fontFamily: root.bar.fontFamily; horizontalPadding: Style.spacing.controlPaddingX; verticalPadding: Style.spacing.controlPaddingY; bordered: true; active: root.monitor && root.monitor.rate === modelData; onClicked: root.setRefreshRate(modelData) }
-                            }
-                        }
-                        Toggle {
-                            id: odToggle
-                            visible: root.armourySupported.panelOverdrive
-                            width: parent.width
-                            label: "Panel Overdrive"
-                            description: "Faster pixel response at high refresh"
-                            checked: root.panelOverdrive
-                            foreground: root.bar.foreground; accent: Color.accent; fontFamily: root.bar.fontFamily
-                            onClicked: root.togglePanelOverdrive()
-                            // Toggle reports hover as a signal rather than a
-                            // property, so the tooltip tracks it via a flag.
-                            property bool tipHovered: false
-                            onHovered: function(h) { odToggle.tipHovered = h }
-                            PanelToolTip { visible: odToggle.tipHovered; text: Model.armouryTips.panel_overdrive }
-                        }
-                    }
-
-                    Column { visible: root.supported.hasBattery && root.showBatteryLimit; width: parent.width; spacing: Style.space(8)
-                        PanelSeparator { foreground: root.bar.foreground }
-                        PanelSectionHeader { text: "BATTERY CHARGE LIMIT"; foreground: root.bar.foreground; fontFamily: root.bar.fontFamily }
-                        Row { width: parent.width; spacing: Style.space(4)
-                            PanelSlider { width: parent.width - Style.space(44) - Style.space(4); bar: root.bar; minimum: 20; maximum: 100; step: 5; integer: true; value: root.batteryLimit; tickCount: 9; onReleased: function(v) { root.setBatteryLimit(Math.round(v)) } }
-                            Text { text: root.batteryLimit + "%"; color: root.bar.foreground; font.family: root.bar.fontFamily; font.pixelSize: Style.font.body; font.bold: true; width: Style.space(44); horizontalAlignment: Text.AlignRight; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        Row { width: parent.width; spacing: Style.space(4)
-                            Repeater { model: [20, 40, 60, 80, 100]
-                                Button { required property var modelData; width: (parent.width - Style.space(4) * 4) / 5; text: modelData + "%"; tooltipText: modelData === 100 ? "Charge to full.\nConvenient, but hardest on long-term battery health." : "Stop charging at " + modelData + "%.\nLower limits slow battery wear; 60–80% suits a mostly plugged-in laptop."; fontSize: Style.font.caption; foreground: root.bar.foreground; fontFamily: root.bar.fontFamily; horizontalPadding: Style.spacing.controlPaddingX; verticalPadding: Style.spacing.controlPaddingY; bordered: true; active: root.batteryLimit === modelData; onClicked: root.setBatteryLimit(modelData) }
-                            }
-                        }
+                    Text {
+                        width: parent.width
+                        text: "GPU mode, screen refresh, and battery charge limits are managed by Omarchy."
+                        wrapMode: Text.WordWrap
+                        color: Qt.darker(root.bar.foreground, 1.4)
+                        font.family: root.bar.fontFamily
+                        font.pixelSize: Style.font.caption
                     }
                 }
 
@@ -1114,7 +952,7 @@ Panel {
                             Button { enabled: root.boost.helper; width: (parent.width - Style.space(72) - Style.space(4) * 2) / 2; text: "Off"; tooltipText: "Cap the CPU at its base clock: cooler, quieter,\nbetter battery life. Remembered across reboots."; fontSize: Style.font.caption; foreground: root.bar.foreground; fontFamily: root.bar.fontFamily; horizontalPadding: Style.spacing.controlPaddingX; verticalPadding: Style.spacing.controlPaddingY; bordered: true; active: !root.boost.enabled; onClicked: root.setBoost(false) }
                         }
                         Text { visible: root.boostError !== ""; width: parent.width; text: root.boostError; wrapMode: Text.WordWrap; color: "#cc4444"; font.family: root.bar.fontFamily; font.pixelSize: Style.font.caption }
-                        Text { visible: !root.boost.helper; width: parent.width; text: "Changing CPU boost needs a one-time setup: run `sh ~/.config/omarchy/plugins/io.github.moneytosms.asus/boost/install.sh`."; wrapMode: Text.WordWrap; color: "#cc9944"; font.family: root.bar.fontFamily; font.pixelSize: Style.font.caption }
+                        Text { visible: !root.boost.helper; width: parent.width; text: "Changing CPU boost needs a one-time setup: run `sh ~/.config/omarchy/plugins/dankunk.asus/boost/install.sh`."; wrapMode: Text.WordWrap; color: "#cc9944"; font.family: root.bar.fontFamily; font.pixelSize: Style.font.caption }
                     }
                     Column { visible: root.armourySupported.pptPl1 || root.armourySupported.pptPl2; width: parent.width; spacing: Style.space(4)
                         Text { text: "CPU Power"; color: Qt.darker(root.bar.foreground, 1.4); font.family: root.bar.fontFamily; font.pixelSize: Style.font.caption; font.bold: true }
@@ -1166,14 +1004,11 @@ Panel {
         }
     }
 
-    IpcHandler { target: "io.github.moneytosms.asus"; function open() { root.open() } function close() { root.close() } function show() { root.open() } function hide() { root.close() } function toggle() { root.toggle() } function refresh() { root.refresh() } }
-    onOpenedChanged: { if (opened) { Qt.callLater(refresh); cursorActive = false } }
-    Component.onCompleted: { checkEcoMarker.running = true; checkHyprmoncfg.running = true }
+    IpcHandler { target: "dankunk.asus"; function open() { root.open() } function close() { root.close() } function show() { root.open() } function hide() { root.close() } function toggle() { root.toggle() } function refresh() { root.refresh() } }
+    onOpenedChanged: { if (opened) { Qt.callLater(refresh); if (asusctlAvailable && !sensorProc.running) sensorProc.running = true; cursorActive = false } }
+    Component.onCompleted: { checkAsusctl.running = true }
 
-    // Marker must be read before the first armoury refresh, so it gates checkAsusctl.
-    Process { id: checkEcoMarker; command: ["test", "-f", root.ecoMarker]; onExited: function(ec) { root.ecoPending = ec === 0; checkAsusctl.running = true } }
-    Process { id: ecoMarkerProc }
-    Process { id: checkAsusctl; command: ["which", "asusctl"]; onExited: function(ec) { root.asusctlAvailable = ec === 0; if (root.asusctlAvailable) refresh() } }
+    Process { id: checkAsusctl; command: ["which", "asusctl"]; onExited: function(ec) { root.asusctlAvailable = ec === 0; if (root.asusctlAvailable) { refresh(); if (!sensorProc.running) sensorProc.running = true } } }
     Process { id: profileProc; command: ["asusctl", "profile", "get"]; stdout: StdioCollector { waitForEnd: true; onStreamFinished: { var p = Model.parseCurrentProfile(text); if (p) { root.currentProfile = p; var i = root.profiles.indexOf(p); if (i >= 0) root.profileIndex = i }; root.acProfile = Model.parseProfiles(text); root.profileLoaded = true } } }
     Process { id: infoProc; command: ["asusctl", "info", "--show-supported"]; stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
         root.supported = Model.parseSupportedFeatures(text)
@@ -1188,7 +1023,6 @@ Panel {
     // Re-read afterwards so a dismissed or failed auth leaves the UI showing the real state.
     Process { id: boostActionProc; stderr: StdioCollector { id: boostErr; waitForEnd: true }
         onExited: function(code) { root.boostError = Model.boostErrorText(code, boostErr.text); if (!boostProc.running) boostProc.running = true } }
-    Process { id: batteryProc; command: ["asusctl", "battery", "info"]; stdout: StdioCollector { waitForEnd: true; onStreamFinished: { root.batteryLimit = Model.parseBatteryInfo(text).limit } } }
     Process { id: ledProc; command: ["asusctl", "leds", "get"]; stdout: StdioCollector { waitForEnd: true; onStreamFinished: { root.ledBrightness = Model.parseLedBrightness(text) } } }
     // Fetched once — the animation list is a property of the asusctl build,
     // not of anything that changes while the bar is running, and not of
@@ -1243,9 +1077,6 @@ Panel {
         root.armourySupported = a.supported
         root.armouryDefaults = a.defaults
         var v = a.values, r = a.ranges
-        if (v.panel_overdrive !== undefined) root.panelOverdrive = v.panel_overdrive === 1
-        if (v.gpu_mux_mode !== undefined) root.gpuMux = v.gpu_mux_mode === 0
-        if (v.dgpu_disable !== undefined) root.dgpuDisable = v.dgpu_disable === 1
         if (v.ppt_pl1_spl !== undefined) root.pptPl1 = v.ppt_pl1_spl
         if (r.ppt_pl1_spl) { root.pptPl1Min = r.ppt_pl1_spl.min; root.pptPl1Max = r.ppt_pl1_spl.max }
         if (v.ppt_pl2_sppt !== undefined) root.pptPl2 = v.ppt_pl2_sppt
@@ -1254,49 +1085,17 @@ Panel {
         if (r.nv_dynamic_boost) { root.nvDynBoostMin = r.nv_dynamic_boost.min; root.nvDynBoostMax = r.nv_dynamic_boost.max }
         if (v.nv_temp_target !== undefined) root.nvTempTarget = v.nv_temp_target
         if (r.nv_temp_target) { root.nvTempTargetMin = r.nv_temp_target.min; root.nvTempTargetMax = r.nv_temp_target.max }
-        if ((a.supported.gpuMux || a.supported.dgpuDisable) && !gpuQueueProc.running) gpuQueueProc.running = true
     } } }
-    Process { id: gpuQueueProc; command: Model.gpuQueueCommand(); stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
-        var q = Model.parseGpuQueue(text)
-        root.queuedDgpu = q.dgpu_disable
-        root.queuedMux = q.gpu_mux_mode
-        // Rebooted out of Ultimate: finish the pending Eco switch.
-        if (root.ecoPending && !root.gpuMux) { root.setEcoPending(false); root.setGpuMode("eco") }
-    } } }
-    Process { id: monitorProc; command: ["hyprctl", "-j", "monitors"]; stdout: StdioCollector { waitForEnd: true; onStreamFinished: { var m = Model.parseMonitors(text); if (m) root.monitor = m } } }
-    Process { id: checkHyprmoncfg; command: ["which", "hyprmoncfg"]; onExited: function(ec) { root.hyprmoncfgAvailable = ec === 0; if (root.hyprmoncfgAvailable && !hyprmoncfgProc.running) hyprmoncfgProc.running = true } }
-    // Re-read on every refresh: the active profile changes when monitors are
-    // plugged or unplugged, and saving into a stale profile name would either
-    // fail or overwrite the wrong one.
-    Process { id: hyprmoncfgProc; command: ["hyprmoncfg", "status", "--json"]; stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
-        var s = Model.parseHyprmoncfgStatus(text)
-        root.hyprmoncfgManaged = s.managed
-        root.hyprmoncfgProfile = s.profile
-    } } }
-    Process {
-        id: displayProc
-        onExited: function(ec) {
-            if (ec === 0 && root.hyprmoncfgManaged && root.hyprmoncfgProfile !== "" && !hyprmoncfgSaveProc.running) {
-                hyprmoncfgSaveProc.command = ["hyprmoncfg", "save", root.hyprmoncfgProfile]
-                hyprmoncfgSaveProc.running = true
-                return
-            }
-            if (!monitorProc.running) monitorProc.running = true
-        }
-    }
-    Process { id: hyprmoncfgSaveProc; onExited: function() { if (!monitorProc.running) monitorProc.running = true } }
     Process { id: sensorProc; command: Model.sensorCommand(); stdout: StdioCollector { waitForEnd: true; onStreamFinished: { root.sensors = Model.parseSensors(text) } } }
-    Process { id: actionProc; onExited: function() { if (!profileProc.running) profileProc.running = true; if (!batteryProc.running) batteryProc.running = true; if (!ledProc.running) ledProc.running = true; if (root.supported.hasSlash && !slashStateProc.running) slashStateProc.running = true; if (!armouryProc.running) armouryProc.running = true; if (!monitorProc.running) monitorProc.running = true; if (!fanDetailProc.running) fanDetailProc.running = true } }
+    Process { id: actionProc; onExited: function() { if (!profileProc.running) profileProc.running = true; if (!ledProc.running) ledProc.running = true; if (root.supported.hasSlash && !slashStateProc.running) slashStateProc.running = true; if (!armouryProc.running) armouryProc.running = true; if (!fanDetailProc.running) fanDetailProc.running = true } }
     Timer { interval: root.refreshInterval; running: root.opened && root.asusctlAvailable; repeat: true; onTriggered: root.refresh() }
 
-    // Sensors run on their own, faster tick — the asusctl round-trip is much
-    // heavier and its values barely move. Backs off while the panel is closed,
-    // where the readings only feed the bar tooltip.
+    // Sensors only poll while the panel is open — zero background CPU or
+    // GPU wakeups while closed.
     Timer {
-        interval: root.opened ? 2000 : 20000
-        running: root.asusctlAvailable
+        interval: 2000
+        running: root.opened && root.asusctlAvailable
         repeat: true
-        triggeredOnStart: true
         onTriggered: if (!sensorProc.running) sensorProc.running = true
     }
 }

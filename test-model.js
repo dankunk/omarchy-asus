@@ -102,6 +102,10 @@ assert.equal(sleeping.gpuRuntime, "suspended")
 assert.equal(sleeping.gpuTemp, -1)
 assert.equal(sleeping.gpuPower, -1)
 
+// Fork invariant: sensorScript must never call nvidia-smi or touch PCI GPU nodes.
+assert.equal(M.sensorScript.includes("nvidia-smi"), false)
+assert.equal(M.sensorScript.includes("/sys/bus/pci/devices"), false)
+
 // ---------------------------------------------------------------- display
 const MONITORS = JSON.stringify([
     { name: "HDMI-A-1", focused: true, width: 1920, height: 1080, refreshRate: 74.973, x: 0, y: 0, scale: 1.25,

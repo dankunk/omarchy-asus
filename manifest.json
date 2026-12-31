@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "id": "io.github.moneytosms.asus",
+  "id": "dankunk.asus",
   "name": "ASUS",
-  "version": "2.3.0",
-  "author": "moneytosms",
+  "version": "2.3.0-dankunk.1",
+  "author": "dankunk (forked from moneytosms)",
   "license": "MIT",
-  "homepage": "https://github.com/moneytosms/omarchy-asus",
-  "description": "G-Helper-style ASUS laptop control — live temps and fan speeds, performance and GPU modes, screen refresh, keyboard RGB, the Zephyrus Slash ledbar, editable fan curves, and firmware power limits — from the Omarchy bar",
+  "homepage": "https://github.com/dankunk/omarchy-asus",
+  "description": "Trimmed Omarchy ASUS control fork — performance mode, CPU/fan hwmon readout, keyboard RGB, Zephyrus Slash ledbar, fan curves, and firmware power limits. GPU mode, refresh rate, and battery limits are left to Omarchy.",
   "kinds": [
     "bar-widget"
   ],
@@ -15,26 +15,19 @@
   },
   "barWidget": {
     "displayName": "ASUS",
-    "description": "Live temps and fan speeds, performance and GPU modes, screen refresh, keyboard RGB, the Slash ledbar, fan curves, and battery charge limit for ASUS ROG/TUF laptops",
+    "description": "Performance mode, keyboard RGB, Zephyrus Slash ledbar, fan curves, and firmware power limits for ASUS ROG/TUF laptops",
     "category": "System",
-    "aliases": ["asus", "rog", "tuf", "aura", "fan", "rgb", "lighting", "gpu", "temp", "ghelper", "slash", "ledbar", "zephyrus"],
+    "aliases": ["asus", "rog", "tuf", "aura", "fan", "rgb", "lighting", "temp", "ghelper", "slash", "ledbar", "zephyrus"],
     "allowMultiple": false,
-    "defaultSection": "right",
+    "defaultSection": "centerEnd",
     "defaults": {
-      "showBatteryLimit": true,
       "refreshIntervalSec": 10
     },
     "schema": [
       {
-        "key": "showBatteryLimit",
-        "type": "boolean",
-        "label": "Show battery charge limit",
-        "defaultValue": true
-      },
-      {
         "key": "refreshIntervalSec",
         "type": "integer",
-        "label": "Refresh interval (seconds)",
+        "label": "Refresh interval while open (seconds)",
         "min": 5,
         "max": 60,
         "step": 5,

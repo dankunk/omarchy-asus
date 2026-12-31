@@ -1,4 +1,36 @@
-<h1 align="center">omarchy-asus</h1>
+<h1 align="center">omarchy-asus (dankunk fork)</h1>
+
+> **Personal fork notice:** This repository is a trimmed fork of [`moneytosms/omarchy-asus`](https://github.com/moneytosms/omarchy-asus) (MIT license preserved, original README kept below).
+>
+> **Plugin ID:** `dankunk.asus` · **Upstream:** `https://github.com/moneytosms/omarchy-asus`
+>
+> ### What Changed in This Fork
+> Designed to fit better with Omarchy by leaving built-in controls to Omarchy and eliminating background GPU/sensor polling when the popup is closed:
+> - **Removed redundant controls (handled natively by Omarchy):**
+>   - GPU Mode (`Eco` / `Standard` / `Ultimate`) and Eco reboot marker handling
+>   - Screen refresh rate & Panel Overdrive (`hyprctl` / `hyprmoncfg`)
+>   - Battery charge limit slider/presets and `showBatteryLimit` option
+>   - Battery, GPU temp, and GPU power tiles from the Main tab
+> - **Kept ASUS-specific features:**
+>   - **Main:** live CPU temp + CPU/GPU chassis fan RPM (from `hwmon` only) and **Performance Mode** toggle (`Quiet` / `Balanced` / `Performance`, scroll wheel cycles profiles)
+>   - **RGB:** full keyboard Aura lighting controls
+>   - **Slash:** Zephyrus Slash ledbar controls and live preview
+>   - **Fan:** per-profile drag-to-edit fan curves
+>   - **Advanced:** CPU Boost toggle (one-time helper in `boost/`), CPU power limits (`PL1`/`PL2`), and GPU dynamic boost/temp ceiling via `asusctl armoury`
+> - **Battery & GPU wakeup improvements:**
+>   - `Model.sensorScript` reads **only** CPU temp and chassis fan speeds from `/sys/class/hwmon/*` — never calls `nvidia-smi` or touches `/sys/bus/pci/devices/*`
+>   - Sensor polling timer only runs while the panel is **open** (`running: root.opened && root.asusctlAvailable`) — zero background polling when closed
+> - **Identity & tests:**
+>   - Changed manifest ID and IPC target to `dankunk.asus` (and `boost/install.sh` hint path to `~/.config/omarchy/plugins/dankunk.asus/boost/install.sh`)
+>   - Added a regression assertion in `test-model.js` guaranteeing `sensorScript` never invokes `nvidia-smi` or reads PCI GPU nodes
+>
+> ### Syncing or Reverting
+> - **Pull upstream changes:** `git fetch upstream && git merge upstream/main` (resolve conflicts keeping the Main tab trim and `sensorScript` / timer changes).
+> - **Switch back to upstream:** disable `dankunk.asus` and enable `io.github.moneytosms.asus`.
+>
+> ---
+>
+> *Original upstream README:*
 
 <p align="center">
   <img src="./assets/readme/hero.svg" width="100%" alt="omarchy-asus: a tabbed ASUS laptop control panel for the Omarchy bar, shown as a mock of the Main tab with live CPU, GPU, battery and power readings.">
